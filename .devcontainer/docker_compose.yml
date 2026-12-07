@@ -1,0 +1,21 @@
+services:
+  app:
+    image: mcr.microsoft.com/devcontainers/base:ubuntu
+    volumes:
+      - ../..:/workspaces:cached
+    command: sleep infinity
+
+  db:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: "Developer"
+      MSSQL_SA_PASSWORD: "Dev_Passw0rd_2026!"
+      MSSQL_MEMORY_LIMIT_MB: "4096"
+    volumes:
+      - sqldata:/var/opt/mssql
+      - ../data:/data
+
+volumes:
+  sqldata:
