@@ -1,6 +1,6 @@
 # FIU Transaction Monitoring Pipeline (SQL Server / T-SQL)
 
-> **Status: work in progress.** Environment and data exploration are done. The database, the staging tables and the detection rules come next.
+> **Status: work in progress.** The database, the staging tables, data loading and staging quality checks are done. Typed core tables and the detection rules come next.
 
 ## What this is
 
@@ -14,8 +14,8 @@ It's built in the style of the work a Financial Intelligence Unit (FIU) analyst 
 
 | Phase | Content | Status |
 |---|---|---|
-| 1 | Environment setup, data download and exploration | In progress |
-| 2 | Staging and core tables; detection rules as views and stored procedures; indexing | Not started |
+| 1 | Environment setup, data download and exploration | Done |
+| 2 | Staging and core tables; detection rules as views and stored procedures; indexing | In progress (staging loaded and checked) |
 | 3 | Dashboard (Qlik Cloud) | Not started |
 | 4 | Optional: comparing rule-based alerts with a simple ML model (Python) | Not started |
 | 5 | Analyst brief and final polish | Not started |
@@ -48,22 +48,24 @@ Design principles:
 
 | File | Size | Contents |
 |---|---|---|
-| `HI-Small_Trans.csv` | 475.66 MB | 5,078,345 transactions, 1–10 Sep 2022, each labelled laundering 0/1 |
-| `HI-Small_accounts.csv` | 34.05 MB | Accounts with bank, entity ID and entity name |
+| `HI-Small_Trans.csv` | 475.66 MB | 5,078,345 transactions, 1–18 Sep 2022, each labelled laundering 0/1 (5,177 laundering, ~0.10%) |
+| `HI-Small_accounts.csv` | 34.05 MB | 518,581 accounts with bank, entity ID and entity name |
 | `HI-Small_Patterns.txt` | 323.84 kB | Known laundering attempts grouped by pattern type (e.g. fan-out, cycle); used later as an answer key to score the rules |
 
-### Data quirks found during exploration
+### Data quirks and findings
 
 - The transaction file has **two columns both named `Account`** (sender and receiver), so staging renames them.
-- **Bank codes have leading zeros** in the transaction file (`010`), but the accounts file drops them (`10`). Bank codes are stored as text, and joins have to account for this difference.
+- **Bank codes have leading zeros** in the transaction file (`010`, up to 7 characters), but the accounts file drops them (`10`, up to 6). Bank codes are stored as text, and joins have to account for this difference.
 - Account numbers and entity IDs are **hexadecimal-style text** (`8000EBD30`), not numbers.
-- Amounts come in **mixed currencies** (US Dollar, Euro, Bitcoin and others), so they aren't directly comparable without a decision on conversion.
-- Amounts range from **0.01 to several million**.
+- Amounts come in **15 currencies**. US Dollar and Euro make up about 60% of transactions, so amounts aren't directly comparable without a decision on conversion.
+- Amounts range from **0.01 to several million**, with **up to 6 decimal places**.
+- **The date range runs past the documented one.** Kaggle states 1–10 Sep 2022, but transactions continue to 18 Sep. The 1,108 rows after 10 Sep are about 59% laundering, against 0.10% overall: laundering schemes that are still finishing. Rules shouldn't use date as a signal.
+- **Laundering never changes currency in this data.** None of the 72,170 cross-currency transactions is laundering. Real launderers do convert currencies, so this is a limitation of the simulation, and the project has no cross-currency rule.
 - Transactions are **not in time order**.
 - Some rows are **self-transfers** (the same bank and account on both sides).
 - The patterns file is **not a plain CSV**. Transactions sit inside `BEGIN LAUNDERING ATTEMPT … / END LAUNDERING ATTEMPT` blocks, separated by blank lines.
 
-A full data dictionary will be in `docs/data_dictionary.md`.
+Full column definitions and quality-check results are in `docs/data_dictionary.md`.
 
 ## Environment
 
@@ -76,8 +78,13 @@ A full data dictionary will be in `docs/data_dictionary.md`.
 
 1. Open the repo in a GitHub Codespace; the dev container starts SQL Server automatically.
 2. Download the three data files from Kaggle into `data/`.
-3. Connect with the MSSQL extension to server `db`, port 1433, SQL login, with "trust server certificate" ticked. Credentials are in `.devcontainer/docker-compose.yml`. They're a local development password for synthetic data only.
-4. Run the scripts in `sql/` in numbered order. (Only `00_test_connection.sql` exists so far.)
+3. Connect with the MSSQL extension to server `db`, port 1433, SQL login, with "trust server certificate" ticked. Credentials are in `.devcontainer/docker-compose.yml`. They're a local development password for synthetic data only. After the first script has created the database, set the connection's database to `FIU_Monitoring`.
+4. Run the scripts in `sql/` in numbered order:
+   - `00_test_connection.sql`: checks the connection
+   - `01_create_database.sql`: creates `FIU_Monitoring` and the `stg`, `core` and `rpt` schemas
+   - `02_create_staging_tables.sql`: creates the text-only staging tables
+   - `03_load_staging.sql`: bulk-loads both CSVs and reconciles the row counts
+   - `04_staging_quality_checks.sql`: checks values, dates, missing values, duplicates, lengths, currencies and decimals
 
 ## Repository layout
 
