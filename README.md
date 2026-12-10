@@ -1,6 +1,6 @@
 # FIU Transaction Monitoring Pipeline (SQL Server / T-SQL)
 
-> **Status: work in progress.** The database, the staging tables (transactions, accounts and the laundering patterns file), data loading and staging quality checks are done. Typed core tables and the detection rules come next.
+> **Status: work in progress.** The database, the staging tables (transactions, accounts and the laundering patterns file), data loading and staging quality checks are done. The typed pattern tables in `core` are built and checked. The typed `core.Transactions` and `core.Accounts` tables, and the detection rules, come next.
 
 ## What this is
 
@@ -15,7 +15,7 @@ It's built in the style of the work a Financial Intelligence Unit (FIU) analyst 
 | Phase | Content | Status |
 |---|---|---|
 | 1 | Environment setup, data download and exploration | Done |
-| 2 | Staging and core tables; detection rules as views and stored procedures; indexing | In progress (staging loaded and checked) |
+| 2 | Staging and core tables; detection rules as views and stored procedures; indexing | In progress (staging loaded and checked; pattern tables built in core) |
 | 3 | Dashboard (Qlik Cloud) | Not started |
 | 4 | Optional: comparing rule-based alerts with a simple ML model (Python) | Not started |
 | 5 | Analyst brief and final polish | Not started |
@@ -42,7 +42,7 @@ Design principles:
 
 ## Data
 
-**Source:** [IBM Transactions for Anti-Money Laundering (AML)](https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml) on Kaggle, **HI-Small** variant. This is synthetic data produced by IBM's multi-agent financial transaction simulator, released as a public benchmark for developing and comparing AML detection models. (Reference: Altman et al., *Realistic Synthetic Financial Transactions for Anti-Money Laundering Models*, 2023, arXiv:2306.16424.)
+**Source:** [IBM Transactions for Anti-Money Laundering (AML)](https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml) on Kaggle, **HI-Small** variant. This is synthetic data produced by IBM's multi-agent financial transaction simulator, released as a public benchmark for developing and comparing AML detection models. (Reference: Altman et al., *Realistic Synthetic Financial Transactions for Anti-Money Laundering Models*, 2023, arXiv:2306.16424. Uploader: ealtman2019 on Kaggle. See also IBM/AML-Data on GitHub.)
 
 **Licence:** [Community Data License Agreement – Sharing, Version 1.0 (CDLA-Sharing-1.0)](https://cdla.dev/sharing-1-0/). The data files are **not** included in this repository. Download them from Kaggle and put them in `data/`.
 
@@ -58,14 +58,14 @@ Design principles:
 - **Bank codes have leading zeros** in the transaction file (`010`, up to 7 characters), but the accounts file drops them (`10`, up to 6). Bank codes are stored as text, and joins have to account for this difference.
 - Account numbers and entity IDs are **hexadecimal-style text** (`8000EBD30`), not numbers.
 - Amounts come in **15 currencies**. US Dollar and Euro make up about 60% of transactions, so amounts aren't directly comparable without a decision on conversion.
-- Amounts range from **0.01 to several million**, with **up to 6 decimal places**.
+- Amounts can be **very large**: up to over 2.5 billion in raw currency units (the largest seen so far among the 3,209 pattern rows is 2,597,164,367.66 Saudi Riyal, roughly 700 million US dollars at the pegged rate). The minimum is 0.370287. Amounts have **up to 6 decimal places**, so `core` uses `DECIMAL(22, 6)`. The full-file range will be measured when `core.Transactions` is loaded.
 - **The date range runs past the documented one.** Kaggle states 1–10 Sep 2022, but transactions continue to 18 Sep. The 1,108 rows after 10 Sep are about 59% laundering, against 0.10% overall: laundering schemes that are still finishing. Rules shouldn't use date as a signal.
 - **Laundering never changes currency in this data.** None of the 72,170 cross-currency transactions is laundering. Real launderers do convert currencies, so this is a limitation of the simulation, and the project has no cross-currency rule.
 - Transactions are **not in time order**.
 - Some rows are **self-transfers** (the same bank and account on both sides).
-- The patterns file is **not a plain CSV**. Transactions sit inside `BEGIN LAUNDERING ATTEMPT … / END LAUNDERING ATTEMPT` blocks, each followed by a blank line. The BEGIN line gives the pattern type and, for some types, a short description such as the maximum fan-out degree or number of hops. The transaction rows use the same layout as the transactions file, all labelled laundering.
+- The patterns file is **not a plain CSV**. Transactions sit inside `BEGIN LAUNDERING ATTEMPT … / END LAUNDERING ATTEMPT` blocks, each followed by a blank line. The BEGIN line gives the pattern type and, for some types, a short description such as the maximum fan-out degree or number of hops. The transaction rows use the same layout as the transactions file, all labelled laundering. The pattern transactions are now in `core.Pattern_Attempts` (370 rows) and `core.Pattern_Transactions` (3,209 rows), every pattern row labelled laundering.
 - **There is no transaction ID** in either file, so a pattern row can only be matched to its transaction on a combination of columns (time, banks, accounts, amounts, currencies and payment format).
-- **Not every laundering transaction is in a pattern.** 5,177 transactions are labelled as laundering, but the patterns file lists only 3,209 transaction rows (370 attempts, no repeated rows). If every pattern row matches a transaction, the other 1,968 belong to no listed attempt. This will be confirmed once the core tables are built; the cause is not yet known. Evaluation results will state which labels they are measured against.
+- **Not every laundering transaction is in a pattern.** 5,177 transactions are labelled as laundering, but the patterns file lists only 3,209 transaction rows (370 attempts, no repeated rows). If every pattern row matches a transaction, the other 1,968 belong to no listed attempt. This will be confirmed once `core.Transactions` is built; the cause is not yet known. Evaluation results will state which labels they are measured against.
 
 Full column definitions and quality-check results are in `docs/data_dictionary.md`.
 
@@ -88,8 +88,7 @@ Full column definitions and quality-check results are in `docs/data_dictionary.m
    - `03_load_staging.sql`: bulk-loads both CSVs and reconciles the row counts
    - `04_staging_quality_checks.sql`: checks values, dates, missing values, duplicates, lengths, currencies and decimals
    - `05_load_staging_patterns.sql`: loads the raw lines of the patterns file into a staging table with a line number, then checks line counts, line types and file order
-
-   
+   - `06_load_core_patterns.sql`: parses the raw patterns lines into typed `core.Pattern_Attempts` (370 rows) and `core.Pattern_Transactions` (3,209 rows), then checks counts, types, value ranges and file order
 
 ## Repository layout
 
