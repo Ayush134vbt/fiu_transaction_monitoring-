@@ -1,6 +1,6 @@
 # FIU Transaction Monitoring Pipeline (SQL Server / T-SQL)
 
-> **Status: work in progress.** The database, the staging tables, data loading and staging quality checks are done. Typed core tables and the detection rules come next.
+> **Status: work in progress.** The database, the staging tables (transactions, accounts and the laundering patterns file), data loading and staging quality checks are done. Typed core tables and the detection rules come next.
 
 ## What this is
 
@@ -42,7 +42,7 @@ Design principles:
 
 ## Data
 
-**Source:** [IBM Transactions for Anti-Money Laundering (AML)](https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml) on Kaggle, **HI-Small** variant. This is synthetic data produced by IBM's multi-agent financial transaction simulator. (Reference: Altman et al., *Realistic Synthetic Financial Transactions for Anti-Money Laundering Models*, 2023.)
+**Source:** [IBM Transactions for Anti-Money Laundering (AML)](https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml) on Kaggle, **HI-Small** variant. This is synthetic data produced by IBM's multi-agent financial transaction simulator, released as a public benchmark for developing and comparing AML detection models. (Reference: Altman et al., *Realistic Synthetic Financial Transactions for Anti-Money Laundering Models*, 2023, arXiv:2306.16424.)
 
 **Licence:** [Community Data License Agreement – Sharing, Version 1.0 (CDLA-Sharing-1.0)](https://cdla.dev/sharing-1-0/). The data files are **not** included in this repository. Download them from Kaggle and put them in `data/`.
 
@@ -50,7 +50,7 @@ Design principles:
 |---|---|---|
 | `HI-Small_Trans.csv` | 475.66 MB | 5,078,345 transactions, 1–18 Sep 2022, each labelled laundering 0/1 (5,177 laundering, ~0.10%) |
 | `HI-Small_accounts.csv` | 34.05 MB | 518,581 accounts with bank, entity ID and entity name |
-| `HI-Small_Patterns.txt` | 323.84 kB | Known laundering attempts grouped by pattern type (e.g. fan-out, cycle); used later as an answer key to score the rules |
+| `HI-Small_Patterns.txt` | 323.84 kB | 370 known laundering attempts grouped by pattern type (e.g. fan-out, cycle), with 3,209 transaction rows in total; used later as an answer key to score the rules |
 
 ### Data quirks and findings
 
@@ -63,7 +63,9 @@ Design principles:
 - **Laundering never changes currency in this data.** None of the 72,170 cross-currency transactions is laundering. Real launderers do convert currencies, so this is a limitation of the simulation, and the project has no cross-currency rule.
 - Transactions are **not in time order**.
 - Some rows are **self-transfers** (the same bank and account on both sides).
-- The patterns file is **not a plain CSV**. Transactions sit inside `BEGIN LAUNDERING ATTEMPT … / END LAUNDERING ATTEMPT` blocks, separated by blank lines.
+- The patterns file is **not a plain CSV**. Transactions sit inside `BEGIN LAUNDERING ATTEMPT … / END LAUNDERING ATTEMPT` blocks, each followed by a blank line. The BEGIN line gives the pattern type and, for some types, a short description such as the maximum fan-out degree or number of hops. The transaction rows use the same layout as the transactions file, all labelled laundering.
+- **There is no transaction ID** in either file, so a pattern row can only be matched to its transaction on a combination of columns (time, banks, accounts, amounts, currencies and payment format).
+- **Not every laundering transaction is in a pattern.** 5,177 transactions are labelled as laundering, but the patterns file lists only 3,209 transaction rows (370 attempts, no repeated rows). If every pattern row matches a transaction, the other 1,968 belong to no listed attempt. This will be confirmed once the core tables are built; the cause is not yet known. Evaluation results will state which labels they are measured against.
 
 Full column definitions and quality-check results are in `docs/data_dictionary.md`.
 
@@ -85,6 +87,9 @@ Full column definitions and quality-check results are in `docs/data_dictionary.m
    - `02_create_staging_tables.sql`: creates the text-only staging tables
    - `03_load_staging.sql`: bulk-loads both CSVs and reconciles the row counts
    - `04_staging_quality_checks.sql`: checks values, dates, missing values, duplicates, lengths, currencies and decimals
+   - `05_load_staging_patterns.sql`: loads the raw lines of the patterns file into a staging table with a line number, then checks line counts, line types and file order
+
+   
 
 ## Repository layout
 
