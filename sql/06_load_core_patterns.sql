@@ -1,4 +1,3 @@
--- 06_load_core_patterns.sql
 -- Purpose: build core.Pattern_Attempts (one row per laundering attempt) and core.Pattern_Transactions
 -- (one row per transaction line inside an attempt) from the raw lines in stg.Patterns_Raw.
 -- Reads stg only; safe to rerun (DROP ... IF EXISTS guards, child table first).

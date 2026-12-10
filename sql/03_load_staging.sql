@@ -1,3 +1,5 @@
+-- Purpose: Writing data into the staging tables 
+
 -- Writing Data Into Transactions table in stg schema. 
 USE FIU_Monitoring;
 TRUNCATE TABLE stg.Transactions;

@@ -1,4 +1,5 @@
 
+-- Purpose: Creating the staging tables for data from the CSVs to be loaded onto
 USE FIU_Monitoring;
 GO
 

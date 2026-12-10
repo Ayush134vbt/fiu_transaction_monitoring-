@@ -1,3 +1,5 @@
+
+-- Purpose: Creating the data base on the SQL server and creating the three schemas
 IF DB_ID('FIU_Monitoring') IS NULL
 CREATE DATABASE FIU_Monitoring;
 GO

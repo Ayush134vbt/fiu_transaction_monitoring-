@@ -1,3 +1,4 @@
+--  Loading the raw patterns files into the stg schema, via view and running checks for, nulls, blanks and reconciliation with original file.
 USE FIU_Monitoring;
 
 -- Drop existing table and view if they exist for repeat runs of the script.

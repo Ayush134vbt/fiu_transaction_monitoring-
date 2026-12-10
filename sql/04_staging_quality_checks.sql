@@ -1,3 +1,4 @@
+-- Purpose: Running Quality Checks for dates, missing values, duplicates, character legnths, currency types, decimal places.
 
 USE FIU_Monitoring;
 
