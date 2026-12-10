@@ -5,21 +5,20 @@ USE FIU_Monitoring;
 SELECT Is_Laundering, COUNT(*) AS Txn_Count
 FROM stg.Transactions 
 GROUP BY Is_Laundering;  -- Same check from script 3 
--- Result (9 Dec 2026): 0: 5073168, 1: 5177
 -- Result (9 Dec 2026): 0 = 5,073,168, 1 = 5,177 (~0.10% laundering).
 
 -- Listing column name from Transactions table 
 SELECT column_name
 FROM information_schema.columns
 WHERE table_name = 'Transactions' AND table_schema  = 'stg';
--- Result (9 Dec 2026): 11 columns, same as in stage 3.
+-- Result (9 Dec 2026): 11 columns, same as in script 3.
 
 -- Checking Dates
 SELECT MIN(Txn_Timestamp) AS Min_Timestamp, MAX(Txn_Timestamp) AS Max_Timestamp
 FROM stg.Transactions; 
 -- Result (9 Dec 2026): 2022/09/01 00:00 to 2022/09/18 16:18. Kaggle states Sep 1-10.
 
---Checking Laundering Activity after 10th September 2022 
+-- Checking Laundering Activity after 10th September 2022 
 SELECT Count(*) as trans_after_10th_sept, 
 SUM(CASE WHEN Is_Laundering = '1' THEN 1 ELSE 0 END) AS laundering_after_10th 
 FROM stg.Transactions 
@@ -40,9 +39,9 @@ SUM(CASE WHEN Payment_Currency IS NULL OR Payment_Currency  = '' THEN 1 ELSE 0 E
 SUM(CASE WHEN Payment_Format IS NULL OR Payment_Format  = '' THEN 1 ELSE 0 END) AS  Payment_Format_missing,
 SUM(CASE WHEN Is_Laundering IS NULL OR Is_Laundering  = '' THEN 1 ELSE 0 END) AS  Is_Laundering_missing
 FROM stg.Transactions;
---Result (9 Dec 2026): No missing values in any of the columns, 
+-- Result (9 Dec 2026): No missing values in any of the columns
 
---  Checking for Missing Values in Accounts Table
+-- Checking for Missing Values in Accounts Table
 SELECT 
 SUM(CASE WHEN Bank_Name IS NULL OR Bank_Name = '' THEN 1 ELSE 0 END) AS Bank_Name_missing,
 SUM(CASE WHEN Account_Number IS NULL OR Account_Number = '' THEN 1 ELSE 0 END) AS Account_Number_missing,
@@ -50,7 +49,7 @@ SUM(CASE WHEN Bank_ID IS NULL OR Bank_ID = '' THEN 1 ELSE 0 END) AS Bank_ID_miss
 SUM(CASE WHEN Entity_ID IS NULL OR Entity_ID = '' THEN 1 ELSE 0 END) AS Entity_ID_missing,
 SUM(CASE WHEN Entity_Name IS NULL OR Entity_Name = '' THEN 1 ELSE 0 END) AS Entity_Name_missing
 FROM stg.Accounts;
---Result (9 Dec 2026): No missing values in any of the columns, 
+--Result (9 Dec 2026): No missing values in any of the columns
 
 
 -- Checking for Duplicate Bank_ID + Account_Number pairs in Accounts Table. 
@@ -58,7 +57,7 @@ SELECT Bank_ID, Account_Number, COUNT(*) AS times_listed
 FROM stg.Accounts 
 GROUP BY Bank_ID, Account_Number
 Having Count(*) > 1;
---Result (9 Dec 2026):No duplicate Bank_ID + Account_Number pairs. 
+-- Result (9 Dec 2026):No duplicate Bank_ID + Account_Number pairs. 
 
 -- Comparing Character Length to Dictionary for Transactions Table
 SELECT
@@ -121,7 +120,7 @@ WHERE Receiving_Currency <> Payment_Currency;
 -- Result (9 Dec 2026): 72,170 cross-currency transactions (~1.4%), 0 laundering.
 -- Laundering in this synthetic data never changes currency, so there's no cross-currency rule; noted as a data limitation.
 
--- Max decimal places in amounts
+-- Max decimal places in amounts query
 SELECT
     MAX(CASE WHEN CHARINDEX('.', Amount_Paid) = 0 THEN 0
              ELSE LEN(Amount_Paid) - CHARINDEX('.', Amount_Paid) END) AS Max_Decimals_Paid,
