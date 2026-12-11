@@ -37,7 +37,7 @@ SELECT TRY_CAST(code AS INT) AS bank_number, COUNT(*) AS spellings
 FROM codes
 GROUP BY TRY_CAST(code AS INT)
 HAVING COUNT(*) > 1;
--- Resut (11 Dec 2026): Found 58 rows, all with 2 spellings.
+-- Result (11 Dec 2026): Found 58 rows, all with 2 spellings.
 
 
 -- Check 2e: the same for Accounts. Expecting no rows.
@@ -45,7 +45,7 @@ SELECT TRY_CAST(Bank_ID AS INT) AS bank_number, COUNT(DISTINCT Bank_ID) AS spell
 FROM stg.Accounts
 GROUP BY TRY_CAST(Bank_ID AS INT)
 HAVING COUNT(DISTINCT Bank_ID) > 1;
--- Resut (11 Dec 2026): No rows.
+-- Result (11 Dec 2026): No rows.
 
 -- Check 2f: Seeing the spellings, expecting 58 rows to match 2d
 WITH codes AS (
@@ -75,7 +75,7 @@ HAVING COUNT(DISTINCT Bank_Name) > 1;
 
 
 
--- Check 2h: Deciding Test: Missiing Pairs, expecting 0. 
+-- Check 2h: Deciding Test: Missing Pairs, expecting 0. 
 WITH used AS (
     SELECT TRY_CAST(From_Bank AS INT) AS bank_number, From_Account AS account_number
     FROM stg.Transactions
@@ -109,10 +109,10 @@ WITH repeats AS (
 SELECT COUNT(*) AS repeated_groups,
        SUM(copies - 1) AS extra_rows
 FROM repeats;
--- Resut (11 Dec 2026): 9 repeated groups, 9 extra rows.
+-- Result (11 Dec 2026): 9 repeated groups, 9 extra rows.
 
 
--- Check 3b: how many repeated groups are laundering? Expecting group counts that add up to ___.
+-- Check 3b: how many repeated groups are laundering? Expecting group counts that add up to 9.
 WITH repeats AS (
     SELECT Is_Laundering, COUNT(*) AS copies
     FROM stg.Transactions
