@@ -1,6 +1,7 @@
 -- Purpose: build core.Pattern_Attempts (one row per laundering attempt) and core.Pattern_Transactions
 -- (one row per transaction line inside an attempt) from the raw lines in stg.Patterns_Raw.
 -- Reads stg only; safe to rerun (DROP ... IF EXISTS guards, child table first).
+-- Rerun 11 Dec 2026 after changing bank codes to INT: same results.
 
 USE FIU_Monitoring;
 GO
@@ -40,12 +41,12 @@ WHERE Line_Text LIKE 'BEGIN LAUNDERING ATTEMPT - %';
 -- Attempts checks
 -- ------------------------------------------------------------
 
--- A1: one row per BEGIN line. Expecting 370.
+-- Attempt Check 1: one row per BEGIN line. Expecting 370.
 SELECT COUNT(*) AS attempts_count
 FROM core.Pattern_Attempts;
 -- Result (10 Dec 2026): 370, matches the 370 BEGIN lines in stg.Patterns_Raw.
 
--- A2: attempts per type. Expecting 8 types with BIPARTITE 49, CYCLE 54, FAN-IN 40, FAN-OUT 48,
+-- Attempt Check 2: attempts per type. Expecting 8 types with BIPARTITE 49, CYCLE 54, FAN-IN 40, FAN-OUT 48,
 -- GATHER-SCATTER 51, RANDOM 41, SCATTER-GATHER 44, STACK 43.
 SELECT Pattern_Type, COUNT(*) AS attempts_count
 FROM core.Pattern_Attempts
@@ -61,7 +62,7 @@ ORDER BY Pattern_Type;
 -- SCATTER-GATHER: 44
 -- STACK: 43
 
--- A3: attempts with no detail text. Expecting 136 (BIPARTITE 49, SCATTER-GATHER 44, STACK 43).
+-- Attempt Check 3: attempts with no detail text. Expecting 136 (BIPARTITE 49, SCATTER-GATHER 44, STACK 43).
 SELECT Pattern_Type, COUNT(*) AS null_detail_count
 FROM core.Pattern_Attempts
 WHERE Pattern_Detail IS NULL
@@ -69,13 +70,13 @@ GROUP BY Pattern_Type
 ORDER BY Pattern_Type;
 -- Result (10 Dec 2026): 136 in total: 49 BIPARTITE, 44 SCATTER-GATHER, 43 STACK.
 
--- A4: do the column sizes fit? Expecting type <= 20 and detail <= 30.
+-- Attempt Check 4: do the column sizes fit? Expecting type <= 20 and detail <= 30.
 SELECT MAX(LEN(Pattern_Type))   AS max_type_len,
        MAX(LEN(Pattern_Detail)) AS max_detail_len
 FROM core.Pattern_Attempts;
 -- Result (10 Dec 2026): Max type length = 14 and max detail length = 21
 
--- A5: file order is preserved. Expecting Attempt 1 = FAN-OUT at line 1 and Attempt 2 = CYCLE at line 20 (as in head -30 of the file).
+-- Attempt Check 5: file order is preserved. Expecting Attempt 1 = FAN-OUT at line 1 and Attempt 2 = CYCLE at line 20 (as in head -30 of the file).
 SELECT TOP 2 Attempt_ID, Pattern_Type, Begin_Line_No
 FROM core.Pattern_Attempts
 ORDER BY Attempt_ID;
@@ -90,9 +91,9 @@ CREATE TABLE core.Pattern_Transactions (
     Line_No             INT            NOT NULL PRIMARY KEY,   -- the key: unique per raw line
     Attempt_ID          INT            NOT NULL REFERENCES core.Pattern_Attempts (Attempt_ID),  -- the link
     Txn_Timestamp       DATETIME2(0)   NOT NULL,
-    From_Bank           VARCHAR(7)     NOT NULL,
+    From_Bank           INT     NOT NULL,
     From_Account        VARCHAR(9)     NOT NULL,
-    To_Bank             VARCHAR(7)     NOT NULL,
+    To_Bank             INT     NOT NULL,
     To_Account          VARCHAR(9)     NOT NULL,
     Amount_Received     DECIMAL(22, 6) NOT NULL,
     Receiving_Currency  VARCHAR(17)    NOT NULL,
@@ -140,9 +141,9 @@ INSERT INTO core.Pattern_Transactions
 SELECT Line_No,
        Attempt_ID,
        TRY_CONVERT(DATETIME2(0), REPLACE(ts_text, '/', '-')),   -- yyyy-mm-dd is read the same way on any server setting
-       from_bank_text,
+       TRY_CAST(from_bank_text AS INT),
        from_account_text,
-       to_bank_text,
+       TRY_CAST(to_bank_text AS INT),
        to_account_text,
        TRY_CAST(amount_received_text AS DECIMAL(22, 6)),
        receiving_currency_text,
@@ -158,12 +159,12 @@ GO
 -- Transactions checks
 -- ------------------------------------------------------------
 
--- T1: total rows. Expecting 3209 (the transaction lines in stg.Patterns_Raw).
+-- Check 1: total rows. Expecting 3209 (the transaction lines in stg.Patterns_Raw).
 SELECT COUNT(*) AS row_total
 FROM core.Pattern_Transactions;
 -- Result (10 Dec 2026): 3209
 
--- T2: every pattern row is labelled laundering. Expecting 0 rows with Is_Laundering = 0 and 3209 with Is_Laundering = 1.
+-- Check 2: every pattern row is labelled laundering. Expecting 0 rows with Is_Laundering = 0 and 3209 with Is_Laundering = 1.
 SELECT COUNT(*) AS non_laundering_rows
 FROM core.Pattern_Transactions
 WHERE Is_Laundering = 0;
@@ -174,14 +175,14 @@ FROM core.Pattern_Transactions
 WHERE Is_Laundering = 1;
 -- Result (10 Dec 2026): 3209
 
--- T3: attempts with no transaction rows. Expecting 0.
+-- Check 3: attempts with no transaction rows. Expecting 0.
 SELECT COUNT(*) AS attempts_without_transactions
 FROM core.Pattern_Attempts AS a
 LEFT JOIN core.Pattern_Transactions AS t ON a.Attempt_ID = t.Attempt_ID
 WHERE t.Attempt_ID IS NULL;
 -- Result (10 Dec 2026): 0
 
--- T4: transactions per pattern type. Expecting 8 type rows that add up to 3209;
+-- Check 4: transactions per pattern type. Expecting 8 type rows that add up to 3209;
 -- ROLLUP adds a total row (type shown as NULL), placed last.
 SELECT a.Pattern_Type, COUNT(*) AS transactions_per_pattern_type
 FROM core.Pattern_Attempts AS a
@@ -199,14 +200,14 @@ ORDER BY GROUPING(a.Pattern_Type), a.Pattern_Type;
 -- STACK: 466
 -- Total: 3209
 
--- T4b: hand-check one attempt. Attempt 1 (FAN-OUT) has 16 transaction lines in the raw file
+-- Check 4b: hand-check one attempt. Attempt 1 (FAN-OUT) has 16 transaction lines in the raw file
 -- (lines 2 to 17, grep -c gives 16). Expecting 16.
 SELECT COUNT(*) AS attempt_1_transactions
 FROM core.Pattern_Transactions
 WHERE Attempt_ID = 1;
 -- Result (10 Dec 2026): 16
 
--- T5: each pattern transaction's nearest END line below it names the same type as its attempt.
+-- Check 5: each pattern transaction's nearest END line below it names the same type as its attempt.
 -- First the END prefix length. Expecting 25, so the type starts at character 26.
 SELECT DATALENGTH('END LAUNDERING ATTEMPT - ') AS end_prefix_length;
 -- Result (10 Dec 2026): 25
@@ -225,7 +226,7 @@ CROSS APPLY (
 ) AS e;
 -- Result (10 Dec 2026): 3209 transactions checked, 0 type mismatches
 
--- T6: value ranges. Expecting dates inside 2022-09-01 to 2022-09-18, amounts all positive, no zero or NULL.
+-- Check 6: value ranges. Expecting dates inside 2022-09-01 to 2022-09-18, amounts all positive, no zero or NULL.
 SELECT MIN(Txn_Timestamp)    AS first_timestamp,
        MAX(Txn_Timestamp)    AS last_timestamp,
        MIN(Amount_Received)  AS min_amount_received,
@@ -237,7 +238,7 @@ FROM core.Pattern_Transactions;
 -- Amount received: min 0.370287, max 2,597,164,367.66. Amount paid: min 0.370287, max 2,597,164,367.66.
 -- Dates fall inside the range from script 04, amounts are all positive, and received and paid match at both ends.
 
--- T7: where is the largest amount? Expecting one row; just recording it.
+-- Check 7: where is the largest amount? Expecting one row; just recording it.
 SELECT TOP 1 Line_No, Amount_Received, Receiving_Currency, Payment_Format
 FROM core.Pattern_Transactions
 ORDER BY Amount_Received DESC;
@@ -249,8 +250,10 @@ ORDER BY Amount_Received DESC;
  SELECT Attempt_ID FROM core.Pattern_Transactions WHERE Line_No = 2495;
  -- Result 216
 
--- T8: spot-check. Compare one raw line with its typed row, field by field. Expecting all 11 fields to match.
+-- Check 8: spot-check. Compare one raw line with its typed row. Expecting all 11 fields to match
+-- by value (bank codes lose their leading zeros as INT).
 SELECT Line_No, Line_Text FROM stg.Patterns_Raw WHERE Line_No = 2;
 SELECT * FROM core.Pattern_Transactions WHERE Line_No = 2;
--- Result (10 Dec 2026): line 2 compared; all 11 fields match.
+-- Result (11 Dec 2026): line 2 compared; all 11 values match.
+
 
