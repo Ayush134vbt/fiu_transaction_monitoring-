@@ -178,4 +178,3 @@ ORDER BY txn_count DESC;
 -- Reinvestment: 481056
 -- Wire: 171855
 -- Bitcoin: 146091
-
