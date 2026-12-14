@@ -1,6 +1,6 @@
 # FIU Transaction Monitoring Pipeline (SQL Server / T-SQL)
 
-> **Status: work in progress.** Data is loaded and checked in staging, and the typed `core` tables (accounts, transactions and laundering patterns) are built and checked. Matching the pattern rows to transactions and the detection rules come next.
+> **Status: work in progress.** Data is loaded and checked in staging, the typed `core` tables (accounts, transactions and laundering patterns) are built and checked, and every pattern row is matched to its transaction. The detection rules come next.
 
 ## What this is
 
@@ -15,7 +15,7 @@ It's built in the style of the work a Financial Intelligence Unit (FIU) analyst 
 | Phase | Content | Status |
 |---|---|---|
 | 1 | Environment setup, data download and exploration | Done |
-| 2 | Staging and core tables; detection rules as views and stored procedures; indexing | In progress (staging and core tables built and checked; rules not started) |
+| 2 | Staging and core tables; detection rules as views and stored procedures; indexing | In progress (staging and core tables built and checked, patterns matched; rules not started) |
 | 3 | Dashboard (Qlik Cloud) | Not started |
 | 4 | Optional: comparing rule-based alerts with a simple ML model (Python) | Not started |
 | 5 | Analyst brief and final polish | Not started |
@@ -61,13 +61,32 @@ Design principles:
 - Account numbers and entity IDs are **hexadecimal-style text** (`8000EBD30`), not numbers.
 - Amounts come in **15 currencies**. US Dollar and Euro make up about 60% of transactions, so amounts aren't directly comparable without a decision on conversion.
 - Amounts range from **0.000001 to 1,046,302,363,293.48** in raw currency units. The largest is in Yen (roughly 7 billion US dollars at September 2022 rates) and is not laundering. The largest laundering-pattern row is 2,597,164,367.66 Saudi Riyal (roughly 700 million US dollars). Amounts have **up to 6 decimal places**, so `core` uses `DECIMAL(22, 6)`.
-- **The date range runs past the documented one.** Kaggle states 1–10 Sep 2022, but transactions continue to 18 Sep. The 1,108 rows after 10 Sep are about 59% laundering, against 0.10% overall: laundering schemes that are still finishing. Rules shouldn't use date as a signal.
+- **The date range runs past the documented one.** Kaggle states 1–10 Sep 2022, but transactions continue to 18 Sep. The 1,108 rows after 10 Sep are about 59% laundering, against 0.10% overall. All 655 laundering rows among them belong to a listed pattern, which suggests schemes that are still finishing. Rules shouldn't use date as a signal.
 - **Laundering never changes currency in this data.** None of the 72,170 cross-currency transactions is laundering. Real launderers do convert currencies, so this is a limitation of the simulation, and the project has no cross-currency rule.
 - Transactions are **not in time order**.
 - Some rows are **self-transfers** (the same bank and account on both sides).
 - The patterns file is **not a plain CSV**. Transactions sit inside `BEGIN LAUNDERING ATTEMPT … / END LAUNDERING ATTEMPT` blocks, each followed by a blank line. The BEGIN line gives the pattern type and, for some types, a short description such as the maximum fan-out degree or number of hops. The transaction rows use the same layout as the transactions file, all labelled laundering. The pattern transactions are now in `core.Pattern_Attempts` (370 rows) and `core.Pattern_Transactions` (3,209 rows), every pattern row labelled laundering.
-- **There is no transaction ID** in either file. `core.Transactions` has a generated `Txn_ID`, and a pattern row can only be matched to its transaction on a combination of columns.
-- **Not every laundering transaction is in a pattern.** 5,177 transactions are labelled as laundering, but the patterns file lists only 3,209 transaction rows (370 attempts, no repeated rows). If every pattern row matches a transaction, the other 1,968 belong to no listed attempt. This will be confirmed by matching the two; the cause is not yet known. Evaluation results will state which labels they are measured against.
+- **There is no transaction ID** in either file. `core.Transactions` has a generated `Txn_ID`, and pattern rows are matched to it on all the other transaction columns, leaving out the laundering label so that it can be checked afterwards. All 3,209 pattern rows match exactly one transaction, no transaction is matched twice and every match is labelled laundering. The links are kept in `core.Pattern_Matches`.
+- **Not every laundering transaction is in a pattern.** 3,209 of the 5,177 laundering transactions belong to a listed attempt and 1,968 belong to none. The cause is not known.
+
+### Pattern and non-pattern laundering
+
+| | In a pattern (3,209) | In no pattern (1,968) |
+|---|---|---|
+| ACH payments | 3,208 (all but one, which is Bitcoin) | 1,275 (65%); the rest are Cheque 324, Credit Card 206, Cash 108 and Bitcoin 55 |
+| Dates | 1–18 Sep | 1–10 Sep only |
+
+- Only **42** of the 1,968 non-pattern rows (about 2%) share a sending or receiving account with any pattern transaction.
+- The smallest payment is lower in the non-pattern group in all 15 currencies. Average amounts show no consistent direction.
+
+The two groups differ, so a rule that performs well on patterns may perform much worse on the rest.
+
+## Evaluation plan
+
+`Is_Laundering` and the pattern tables are used only to **score** the rules, never as inputs to them. Recall will be reported two ways:
+
+- **By transaction:** the share of all 5,177 laundering rows that are flagged, also split into pattern and non-pattern rows.
+- **By attempt:** the share of the 370 attempts with at least one flagged row.
 
 Full column definitions and quality-check results are in `docs/data_dictionary.md`.
 
@@ -93,6 +112,8 @@ Full column definitions and quality-check results are in `docs/data_dictionary.m
    - `06_load_core_patterns.sql`: parses the raw patterns lines into typed `core.Pattern_Attempts` (370 rows) and `core.Pattern_Transactions` (3,209 rows), then checks counts, types, value ranges and file order
    - `07_core_design_checks.sql`: read-only checks on staging that decide the keys and types of the core tables
    - `08_load_core_tables.sql`: builds `core.Accounts` (518,581 rows), `core.Transactions` (5,078,345 rows) and `core.Rejected_Transactions` (0 rows), then checks counts, labels, ranges and payment formats
+   - `09_match_patterns.sql`: matches each pattern row to its transaction, checks the match is one-to-one and loads `core.Pattern_Matches` (3,209 rows). Run it again after rerunning `06` or `08`
+   - `10_explore_unmatched.sql`: read-only comparison of pattern and non-pattern laundering by payment format, date, amount and shared accounts
 
 ## Repository layout
 
