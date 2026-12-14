@@ -1,6 +1,6 @@
 # Data Dictionary
 
-Source: IBM Transactions for Anti-Money Laundering (AML), HI-Small variant (synthetic data). Findings below come from `sql/04_staging_quality_checks.sql` (9 Dec 2026), `sql/05_load_staging_patterns.sql` (10 Dec 2026) and `sql/06_load_core_patterns.sql` (10 Dec 2026, bank codes changed to `INT` on 11 Dec), `sql/07_core_design_checks.sql` and `sql/08_load_core_tables.sql` (11 Dec 2026). Items marked **Open** have not been checked yet.
+Source: IBM Transactions for Anti-Money Laundering (AML), HI-Small variant (synthetic data). Findings below come from `sql/04_staging_quality_checks.sql` (9 Dec 2026), `sql/05_load_staging_patterns.sql` (10 Dec 2026) and `sql/06_load_core_patterns.sql` (10 Dec 2026, bank codes changed to `INT` on 11 Dec), `sql/07_core_design_checks.sql` and `sql/08_load_core_tables.sql` (11 Dec 2026), `sql/09_match_patterns.sql` and `sql/10_explore_unmatched.sql` (14 Dec 2026). Items marked **Open** have not been checked yet.
 
 ## HI-Small_Trans.csv
 
@@ -8,7 +8,7 @@ One row = one transaction. 5,078,345 rows. Timestamps run from 2022/09/01 00:00 
 
 | # | CSV column | Staging name | Meaning | Core type | Quirks / checks |
 |---|---|---|---|---|---|
-| 1 | Timestamp | `Txn_Timestamp` | Date and time of the transaction | Date and time, minute precision (`DATETIME2(0)`) | Format `YYYY/MM/DD HH:MM`, max 16 characters; no seconds or time zone. Rows are not in time order. Range 2022/09/01 00:00 to 2022/09/18 16:18. 1,108 rows fall after 10 Sep and 655 of them are laundering (~59%). All values converted in core (0 rejected rows). |
+| 1 | Timestamp | `Txn_Timestamp` | Date and time of the transaction | Date and time, minute precision (`DATETIME2(0)`) | Format `YYYY/MM/DD HH:MM`, max 16 characters; no seconds or time zone. Rows are not in time order. Range 2022/09/01 00:00 to 2022/09/18 16:18. 1,108 rows fall after 10 Sep and 655 of them are laundering (~59%), all belonging to a listed pattern. All values converted in core (0 rejected rows). |
 | 2 | From Bank | `From_Bank` | Code of the sender's bank | Whole number (`INT`) | Up to 7 characters of text, with leading zeros. All values convert to `INT`. 58 bank numbers are written two ways in this file (e.g. bank 10 as `0010` and `010`); converting to `INT` joins them, supported by the checks under Bank ID below. |
 | 3 | Account | `From_Account` | Sender's account number | Text (`VARCHAR(9)`) | Duplicate header name, so renamed. Hex-style (`8000EBD30`), max 9 characters. Not unique on its own: identify an account by bank + account number. |
 | 4 | To Bank | `To_Bank` | Code of the receiver's bank | Whole number (`INT`) | Same as From Bank. |
@@ -100,16 +100,47 @@ Not a plain CSV. It's a list of known laundering attempts (370 attempts, 3,209 t
 - Pattern timestamps fall inside 2022-09-01 to 2022-09-18 (inside the script 04 range, so the date tail past 10 Sep contains pattern rows too).
 - Spot-check: raw line 2 vs its typed row — all 11 values match (bank codes lose their leading zeros as `INT`).
 
-**Open checks**
-- Does every pattern row also appear in HI-Small_Trans.csv? (`core.Transactions` is loaded; the matching columns are still to be chosen.)
-- 5,177 laundering rows in the transaction file against 3,209 pattern rows means 1,968 (~38%) laundering rows sit in no attempt, **assuming every pattern row matches**. To be confirmed by matching; the cause is unknown.
+## Matching pattern rows to transactions (script 09, 14 Dec 2026)
+
+`core.Pattern_Matches` links each pattern row to its transaction, 3,209 rows. It is derived from the answer key, so it is used only to score the rules.
+
+| Column | Type | Notes |
+|---|---|---|
+| `Line_No` | `INT` PRIMARY KEY | The pattern row, as in `core.Pattern_Transactions`. |
+| `Attempt_ID` | `INT` NOT NULL | The attempt the row belongs to. |
+| `Txn_ID` | `INT` NOT NULL UNIQUE | The matching row in `core.Transactions`. |
+
+The table has no foreign keys, so rerun script 09 after rerunning script 06 or 08.
+
+**Match columns:** all transaction columns except `Is_Laundering`, compared between the two `core` tables. The label is left out so that it can be checked afterwards.
+
+**Confirmed checks**
+- 3,209 candidate matches.
+- No pattern row matches more than one transaction, and none is left unmatched.
+- No transaction is claimed by more than one pattern row.
+- No match is to a non-laundering transaction.
+- 1,968 laundering transactions (5,177 - 3,209) belong to no pattern.
+
+## Pattern and non-pattern laundering (script 10, 14 Dec 2026)
+
+| | In a pattern (3,209) | In no pattern (1,968) |
+|---|---|---|
+| ACH | 3,208 | 1,275 |
+| Cheque | 0 | 324 |
+| Credit Card | 0 | 206 |
+| Cash | 0 | 108 |
+| Bitcoin | 1 | 55 |
+| Dates | 1-18 Sep | 1-10 Sep only |
+
+- **Amounts:** the smallest payment is lower in the non-pattern group in all 15 currencies. Averages show no consistent direction and can be pulled up by very large payments.
+- **Shared accounts:** 42 non-pattern rows (about 2%) share a sending or receiving account with a pattern transaction. An account here means bank + account number.
 
 ## Known limitations
 
 - **Date tail:** Kaggle states 1–10 Sep, but transactions run to 18 Sep, and about 59% of the 1,108 late rows are laundering. These are schemes still finishing. Rules must not use date as a signal. The rows are kept.
 - **No cross-currency laundering:** none of the 72,170 cross-currency transactions is labelled laundering, so the data can't test a cross-currency rule. Real launderers do convert currencies, so this is a limitation of the simulation.
 - **No IDs:** neither the transaction file nor the patterns file has a transaction ID. Linking them relies on a combination of columns.
-- **Labels outside the patterns file:** 1,968 laundering rows (~38%) appear to belong to no listed attempt. Evaluation results must state which labels they are measured against (all 5,177 labelled rows, the 3,209 pattern rows, or "at least one row of an attempt"). This is not decided yet.
+- **Labels outside the patterns file:** 1,968 laundering rows (~38%) belong to no listed attempt, and the cause is not known. Recall will be reported by transaction (all 5,177 rows, also split into pattern and non-pattern rows) and by attempt (share of the 370 attempts with at least one flagged row).
 - **Account count:** the accounts file has 518,581 rows (518,573 distinct account numbers) against 515K on Kaggle. Not yet explained.
 - **Amount outliers:** the largest row in the full file is 1,046,302,363,293.48 Yen (not laundering), roughly US$7 billion at about 140 yen to the dollar (September 2022). The largest pattern row (line 2495, attempt 216) is 2,597,164,367.66 Saudi Riyal via ACH, roughly US$700 million at the pegged rate. Totals or averages of amounts can be dominated by single rows, so prefer medians, per-currency slices or capped values, and say which you used.
 - **Odd currency and format pairs:** at least one Bitcoin amount is paid by ACH (`Txn_ID` 7459), an unlikely combination in real banking.
