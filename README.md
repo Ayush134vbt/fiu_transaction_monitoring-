@@ -1,6 +1,6 @@
 # FIU Transaction Monitoring Pipeline (SQL Server / T-SQL)
 
-> **Status: work in progress.** Data is loaded and checked in staging, the typed `core` tables (accounts, transactions and laundering patterns) are built and checked, and every pattern row is matched to its transaction. The detection rules come next.
+> **Status: work in progress.** Data is loaded and checked in staging, the typed `core` tables (accounts, transactions and laundering patterns) are built and checked, and every pattern row is matched to its transaction. The first detection rule (structuring) is built and scored; rapid in/out is next.
 
 ## What this is
 
@@ -15,7 +15,7 @@ It's built in the style of the work a Financial Intelligence Unit (FIU) analyst 
 | Phase | Content | Status |
 |---|---|---|
 | 1 | Environment setup, data download and exploration | Done |
-| 2 | Staging and core tables; detection rules as views and stored procedures; indexing | In progress (staging and core tables built and checked, patterns matched; rules not started) |
+| 2 | Staging and core tables; detection rules as views and stored procedures; indexing | In progress (staging and core tables built and checked, patterns matched; rule 1, structuring, built and scored; rapid in/out and the alerts table not started) |
 | 3 | Dashboard (Qlik Cloud) | Not started |
 | 4 | Optional: comparing rule-based alerts with a simple ML model (Python) | Not started |
 | 5 | Analyst brief and final polish | Not started |
@@ -81,6 +81,26 @@ Design principles:
 
 The two groups differ, so a rule that performs well on patterns may perform much worse on the rest.
 
+## Detection rules
+
+Rules are views in the `rpt` schema. They use only the `core` transaction columns. `Is_Laundering` and the pattern tables are used afterwards, to score them.
+
+### Rule 1: structuring (`sql/11_rule_structuring.sql`, view `rpt.Structuring_Candidates`)
+
+Structuring means splitting money into several payments kept just under a reporting limit. Version 1 flags a sending account (bank + account number) that makes **3 or more** Cash payments in US Dollar of **9,000 to just under 10,000** on the same calendar day.
+
+| Measure | Result (16 Dec 2026) |
+|---|---|
+| Payments in the band (US Dollar, Cash) | 1,372 |
+| Account-days flagged | 10 |
+| Payments in those account-days | 174 (about 17 per account-day) |
+| Flagged payments that are laundering | 0 |
+| Precision, recall (all 5,177 laundering rows), recall (108 Cash laundering rows) | 0, 0, 0 |
+
+**Finding: this dataset's Cash laundering does not look like structuring.** The 108 Cash laundering rows are spread over 14 currencies (US Dollar 39, Euro 23, the rest 6 or fewer each). Only 2 of them fall in the 9,000 to 9,999 band, both in Euro. The 39 US Dollar rows range from 2.60 to about 7.1 million and don't cluster below 10,000. Extending the rule to Euro would catch at most 2 of the 108, so the thresholds were **not** tuned to fit the answer key. No pattern row is Cash, so this rule could only ever be scored against the non-pattern laundering rows.
+
+Limits of version 1: one currency only, a fixed band instead of per-currency limits, and a calendar-day window rather than a rolling one.
+
 ## Evaluation plan
 
 `Is_Laundering` and the pattern tables are used only to **score** the rules, never as inputs to them. Recall will be reported two ways:
@@ -114,6 +134,7 @@ Full column definitions and quality-check results are in `docs/data_dictionary.m
    - `08_load_core_tables.sql`: builds `core.Accounts` (518,581 rows), `core.Transactions` (5,078,345 rows) and `core.Rejected_Transactions` (0 rows), then checks counts, labels, ranges and payment formats
    - `09_match_patterns.sql`: matches each pattern row to its transaction, checks the match is one-to-one and loads `core.Pattern_Matches` (3,209 rows). Run it again after rerunning `06` or `08`
    - `10_explore_unmatched.sql`: read-only comparison of pattern and non-pattern laundering by payment format, date, amount and shared accounts
+   - `11_rule_structuring.sql`: rule 1, the structuring view `rpt.Structuring_Candidates`, scored against the labels (flags 10 account-days, none laundering), plus a check of where the Cash laundering sits
 
 ## Repository layout
 

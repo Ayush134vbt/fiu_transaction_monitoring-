@@ -1,6 +1,6 @@
 # Data Dictionary
 
-Source: IBM Transactions for Anti-Money Laundering (AML), HI-Small variant (synthetic data). Findings below come from `sql/04_staging_quality_checks.sql` (9 Dec 2026), `sql/05_load_staging_patterns.sql` (10 Dec 2026) and `sql/06_load_core_patterns.sql` (10 Dec 2026, bank codes changed to `INT` on 11 Dec), `sql/07_core_design_checks.sql` and `sql/08_load_core_tables.sql` (11 Dec 2026), `sql/09_match_patterns.sql` and `sql/10_explore_unmatched.sql` (14 Dec 2026). Items marked **Open** have not been checked yet.
+Source: IBM Transactions for Anti-Money Laundering (AML), HI-Small variant (synthetic data). Findings below come from `sql/04_staging_quality_checks.sql` (9 Dec 2026), `sql/05_load_staging_patterns.sql` (10 Dec 2026) and `sql/06_load_core_patterns.sql` (10 Dec 2026, bank codes changed to `INT` on 11 Dec), `sql/07_core_design_checks.sql` and `sql/08_load_core_tables.sql` (11 Dec 2026), `sql/09_match_patterns.sql` and `sql/10_explore_unmatched.sql` (14 Dec 2026) and `sql/11_rule_structuring.sql` (16 Dec 2026). Items marked **Open** have not been checked yet.
 
 ## HI-Small_Trans.csv
 
@@ -17,7 +17,7 @@ One row = one transaction. 5,078,345 rows. Timestamps run from 2022/09/01 00:00 
 | 7 | Receiving Currency | `Receiving_Currency` | Currency the receiver got | Text (`VARCHAR(17)`) | 15 currencies, max 17 characters: US Dollar, Euro, Swiss Franc, Yuan, Shekel, Rupee, UK Pound, Ruble, Yen, Bitcoin, Canadian Dollar, Australian Dollar, Mexican Peso, Saudi Riyal, Brazil Real. Spelling is identical in both currency columns. US Dollar and Euro are about 60% of rows (~3.05M of 5.08M receiving rows). Amounts aren't comparable across currencies; conversion is a design decision for the rules. |
 | 8 | Amount Paid | `Amount_Paid` | Amount the sender paid, in Payment Currency | Exact decimal (`DECIMAL(22,6)`) | Same limits and full-file range as row 6. Among the 3,209 pattern rows the range is identical to Amount Received at both ends (0.370287 and 2,597,164,367.66), which fits the "no cross-currency laundering" finding. **Open:** count rows where the currencies match but the amounts don't (expected 0). |
 | 9 | Payment Currency | `Payment_Currency` | Currency the sender paid in | Text (`VARCHAR(17)`) | Same 15 currencies as row 7. 72,170 rows (~1.4%) have Payment ≠ Receiving Currency, and none of them is laundering. |
-| 10 | Payment Format | `Payment_Format` | How the payment was made | Text (`VARCHAR(12)`) | Max 12 characters. 7 values: Cheque 1,864,331; Credit Card 1,323,324; ACH 600,797; Cash 490,891; Reinvestment 481,056; Wire 171,855; Bitcoin 146,091. Some formats matter for rules (e.g. Cash for structuring). |
+| 10 | Payment Format | `Payment_Format` | How the payment was made | Text (`VARCHAR(12)`) | Max 12 characters. 7 values: Cheque 1,864,331; Credit Card 1,323,324; ACH 600,797; Cash 490,891; Reinvestment 481,056; Wire 171,855; Bitcoin 146,091. Some formats matter for rules (e.g. Cash for structuring; see Rule 1 below). 108 laundering rows are Cash, none of them in a pattern. |
 | 11 | Is Laundering | `Is_Laundering` | Label: 1 = laundering transaction, 0 = normal | Yes/no (`BIT`) | Ground truth from the simulator, held as text in staging. Only the values 0 and 1 occur: 0 = 5,073,168 and 1 = 5,177 (~0.10%). The unit is laundering **transactions**, not attempts (attempts belong to the patterns file). Never used as input to the rules, only to score them. |
 
 **Whole table:** no NULL or empty values in any column. 9 rows have one exact copy each (all 11 columns equal, none laundering); both copies are kept.
@@ -135,6 +135,28 @@ The table has no foreign keys, so rerun script 09 after rerunning script 06 or 0
 - **Amounts:** the smallest payment is lower in the non-pattern group in all 15 currencies. Averages show no consistent direction and can be pulled up by very large payments.
 - **Shared accounts:** 42 non-pattern rows (about 2%) share a sending or receiving account with a pattern transaction. An account here means bank + account number.
 
+## Rule 1: structuring (script 11, 16 Dec 2026)
+
+`rpt.Structuring_Candidates` is a view over `core.Transactions` (no rule input comes from `Is_Laundering` or the pattern tables). One row = one sending account on one day with at least 3 payments inside the band.
+
+**Version 1 definition:** `Payment_Format = 'Cash'`, `Payment_Currency = 'US Dollar'`, `Amount_Paid >= 9000 AND Amount_Paid < 10000`, grouped by sending bank, sending account, currency, format and calendar day, kept when `COUNT(*) >= 3`. The upper limit is written as "below 10,000" because amounts have 6 decimals and `BETWEEN 9000 AND 9999` would miss 9,999.50.
+
+| Column | Meaning |
+|---|---|
+| `From_Bank`, `From_Account` | The sending account (bank + account number). |
+| `Payment_Currency`, `Payment_Format` | Always US Dollar and Cash in version 1; kept so the view can be extended. |
+| `Txn_Date` | Calendar day (`DATE`) of the payments. |
+| `Txn_Count` | Number of in-band payments by the account that day. |
+| `Total_Paid`, `Min_Paid`, `Max_Paid` | Sum, smallest and largest `Amount_Paid` among them. |
+
+**Confirmed checks and results**
+- 1,372 US Dollar Cash payments fall in the band; the view flags 10 account-days containing 174 of them (about 13%).
+- Scoring (the only place `Is_Laundering` is used): 0 of the 174 are laundering, so precision is 0, recall of all 5,177 laundering rows is 0 and recall of the 108 Cash laundering rows is 0.
+- The 108 Cash laundering rows are in 14 currencies (Bitcoin has none): US Dollar 39, Euro 23, Canadian Dollar 6, UK Pound 5, Yen 5, Rupee 5, Saudi Riyal 5, Shekel 4, Swiss Franc 3, Mexican Peso 3, Ruble 3, Brazil Real 3, Australian Dollar 2, Yuan 2. Only 2 fall in the 9,000 to 9,999 band (both Euro). US Dollar Cash laundering runs from 2.60 to about 7.1 million.
+- The scoring query joins the view back to `core.Transactions` on all grouping keys including the date, and repeats the band, so only the payments the rule counted are scored.
+
+**Open:** why the 10 flagged account-days have about 17 in-band payments each (a few very busy accounts?); not yet examined.
+
 ## Known limitations
 
 - **Date tail:** Kaggle states 1–10 Sep, but transactions run to 18 Sep, and about 59% of the 1,108 late rows are laundering. These are schemes still finishing. Rules must not use date as a signal. The rows are kept.
@@ -144,3 +166,4 @@ The table has no foreign keys, so rerun script 09 after rerunning script 06 or 0
 - **Account count:** the accounts file has 518,581 rows (518,573 distinct account numbers) against 515K on Kaggle. Not yet explained.
 - **Amount outliers:** the largest row in the full file is 1,046,302,363,293.48 Yen (not laundering), roughly US$7 billion at about 140 yen to the dollar (September 2022). The largest pattern row (line 2495, attempt 216) is 2,597,164,367.66 Saudi Riyal via ACH, roughly US$700 million at the pegged rate. Totals or averages of amounts can be dominated by single rows, so prefer medians, per-currency slices or capped values, and say which you used.
 - **Odd currency and format pairs:** at least one Bitcoin amount is paid by ACH (`Txn_ID` 7459), an unlikely combination in real banking.
+- **Structuring finds nothing here:** the version 1 structuring rule (US Dollar Cash, 9,000 to 9,999, 3 or more a day) flags 10 account-days and no laundering. Only 2 of the 108 Cash laundering rows are in that band, and the thresholds were not tuned to fit the labels. A fixed band is also not meaningful across 15 currencies.
