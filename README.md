@@ -1,6 +1,6 @@
 # FIU Transaction Monitoring Pipeline (SQL Server / T-SQL)
 
-> **Status: work in progress.** Data is loaded and checked in staging, the typed `core` tables (accounts, transactions and laundering patterns) are built and checked, and every pattern row is matched to its transaction. The first detection rule (structuring) is built and scored; rapid in/out is next.
+> **Status: work in progress.** Data is loaded and checked in staging, the typed `core` tables (accounts, transactions and laundering patterns) are built and checked, and every pattern row is matched to its transaction. The first two detection rules (structuring and rapid in/out) are built and scored; the alerts table is next.
 
 ## What this is
 
@@ -15,7 +15,7 @@ It's built in the style of the work a Financial Intelligence Unit (FIU) analyst 
 | Phase | Content | Status |
 |---|---|---|
 | 1 | Environment setup, data download and exploration | Done |
-| 2 | Staging and core tables; detection rules as views and stored procedures; indexing | In progress (staging and core tables built and checked, patterns matched; rule 1, structuring, built and scored; rapid in/out and the alerts table not started) |
+| 2 | Staging and core tables; detection rules as views and stored procedures; indexing | In progress (staging and core tables built and checked, patterns matched; rules 1 and 2 (structuring, rapid in/out) built and scored, with indexes on `core.Transactions`; alerts table not started) |
 | 3 | Dashboard (Qlik Cloud) | Not started |
 | 4 | Optional: comparing rule-based alerts with a simple ML model (Python) | Not started |
 | 5 | Analyst brief and final polish | Not started |
@@ -101,6 +101,29 @@ Structuring means splitting money into several payments kept just under a report
 
 Limits of version 1: one currency only, a fixed band instead of per-currency limits, and a calendar-day window rather than a rolling one.
 
+### Rule 2: rapid in/out (`sql/12_rule_rapid_in_out.sql`, view `rpt.Rapid_In_Out_Candidates`)
+
+Rapid in/out looks for an account acting as a pass-through: money arrives and a similar amount leaves soon afterwards. Version 1 pairs an inbound payment (at least 10,000 in its own currency) with an outbound payment from the same account (bank + account number) that is **within 24 hours**, in the **same currency**, and **90% to 100%** of the inbound amount. `Reinvestment` payments are excluded. One row of the view is one inbound/outbound pair, one hop only (no chains or cycles yet).
+
+The rule joins `core.Transactions` to itself, so the script first adds two indexes on `core.Transactions`: one on the receiving account and time, one on the sending account and time. Building both took 1 min 20 s. Counting the view's pairs then took about 5 s.
+
+| Measure | Result (16 Dec 2026) |
+|---|---|
+| Candidate pairs | 56,234 |
+| Distinct flagged payments (in and out legs) | 81,395 |
+| Flagged payments that are laundering | 1,292 |
+| Precision by transaction | 1.59% (base rate 0.10%, so about 16 times higher) |
+| Recall by transaction, all 5,177 laundering rows | 25.0% |
+| Recall, pattern rows (1,282 of 3,209) | 39.95% |
+| Recall, non-pattern rows (10 of 1,968) | 0.51% |
+| Recall by attempt (252 of 370 attempts with at least one flagged row) | 68.1% |
+
+**Finding: rapid in/out finds pattern laundering, not the rest.** It flags about 40% of pattern rows and about two-thirds of the attempts, but only 10 of the 1,968 non-pattern rows. This fits the earlier finding that the non-pattern rows are spread across Cheque, Credit Card, Cash and Bitcoin as well as ACH, but the format split of the missed rows has not been checked.
+
+**It is also noisy.** About 98 of every 100 flagged payments are not laundering, and 81,395 flagged payments (about 1.6% of all transactions) is far too many for an analyst to review one by one. The alerts table and a scoring step will need a way to rank or narrow them.
+
+Limits of version 1: the 10,000 minimum is in each payment's own currency (very different sizes across the 15 currencies); the window, the 90% ratio and the minimum were set before scoring and no sensitivity test has been run; one hop only.
+
 ## Evaluation plan
 
 `Is_Laundering` and the pattern tables are used only to **score** the rules, never as inputs to them. Recall will be reported two ways:
@@ -135,6 +158,7 @@ Full column definitions and quality-check results are in `docs/data_dictionary.m
    - `09_match_patterns.sql`: matches each pattern row to its transaction, checks the match is one-to-one and loads `core.Pattern_Matches` (3,209 rows). Run it again after rerunning `06` or `08`
    - `10_explore_unmatched.sql`: read-only comparison of pattern and non-pattern laundering by payment format, date, amount and shared accounts
    - `11_rule_structuring.sql`: rule 1, the structuring view `rpt.Structuring_Candidates`, scored against the labels (flags 10 account-days, none laundering), plus a check of where the Cash laundering sits
+   - `12_rule_rapid_in_out.sql`: rule 2, adds two indexes on `core.Transactions`, builds the rapid in/out view `rpt.Rapid_In_Out_Candidates` and scores it (recall 25% by transaction, 68% by attempt)
 
 ## Repository layout
 

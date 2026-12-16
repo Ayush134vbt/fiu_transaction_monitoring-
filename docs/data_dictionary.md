@@ -1,6 +1,6 @@
 # Data Dictionary
 
-Source: IBM Transactions for Anti-Money Laundering (AML), HI-Small variant (synthetic data). Findings below come from `sql/04_staging_quality_checks.sql` (9 Dec 2026), `sql/05_load_staging_patterns.sql` (10 Dec 2026) and `sql/06_load_core_patterns.sql` (10 Dec 2026, bank codes changed to `INT` on 11 Dec), `sql/07_core_design_checks.sql` and `sql/08_load_core_tables.sql` (11 Dec 2026), `sql/09_match_patterns.sql` and `sql/10_explore_unmatched.sql` (14 Dec 2026) and `sql/11_rule_structuring.sql` (16 Dec 2026). Items marked **Open** have not been checked yet.
+Source: IBM Transactions for Anti-Money Laundering (AML), HI-Small variant (synthetic data). Findings below come from `sql/04_staging_quality_checks.sql` (9 Dec 2026), `sql/05_load_staging_patterns.sql` (10 Dec 2026) and `sql/06_load_core_patterns.sql` (10 Dec 2026, bank codes changed to `INT` on 11 Dec), `sql/07_core_design_checks.sql` and `sql/08_load_core_tables.sql` (11 Dec 2026), `sql/09_match_patterns.sql` and `sql/10_explore_unmatched.sql` (14 Dec 2026) `sql/11_rule_structuring.sql` and `sql/12_rule_rapid_in_out.sql` (16 Dec 2026). Items marked **Open** have not been checked yet.
 
 ## HI-Small_Trans.csv
 
@@ -41,7 +41,7 @@ One row = one account. 518,581 rows (excluding the header). Kaggle lists 515K ac
 | Table | Rows | Keys and notes |
 |---|---|---|
 | `core.Accounts` | 518,581 | Primary key (`Bank_ID`, `Account_Number`). |
-| `core.Transactions` | 5,078,345 | Primary key `Txn_ID`, generated with `ROW_NUMBER` ordered by all 11 staging columns, so a reload of the same file numbers rows the same way (exact copies are interchangeable). Foreign keys from sender and receiver to `core.Accounts`. |
+| `core.Transactions` | 5,078,345 | Primary key `Txn_ID`, generated with `ROW_NUMBER` ordered by all 11 staging columns, so a reload of the same file numbers rows the same way (exact copies are interchangeable). Foreign keys from sender and receiver to `core.Accounts`. Two extra indexes were added in script 12 (see Rule 2). |
 | `core.Rejected_Transactions` | 0 | Rows that fail conversion, kept as the original text with a `Reject_Reason`. Text too long for its core column would stop the load instead (script 04 shows all values fit). |
 
 **Confirmed checks**
@@ -157,6 +157,31 @@ The table has no foreign keys, so rerun script 09 after rerunning script 06 or 0
 
 **Open:** why the 10 flagged account-days have about 17 in-band payments each (a few very busy accounts?); not yet examined.
 
+## Rule 2: rapid in/out (script 12, 16 Dec 2026)
+
+**Indexes added to `core.Transactions`** (script 12, build time 1 min 20 s for both): `IX_Txn_Receiver_Time` on (`To_Bank`, `To_Account`, `Txn_Timestamp`) and `IX_Txn_Sender_Time` on (`From_Bank`, `From_Account`, `Txn_Timestamp`), each including the amount, currency and payment format columns the rule reads. The account columns come first because the join looks up one account, then a time range. Rerunning script 12 drops and rebuilds them.
+
+`rpt.Rapid_In_Out_Candidates` is a view over `core.Transactions` (no rule input comes from `Is_Laundering` or the pattern tables). One row = one inbound payment paired with one later outbound payment from the same account.
+
+**Version 1 definition:** inbound payment `i` and outbound payment `o` where `o` is sent from the account `i` was received into (bank + account number); `o` is at or after `i` and within 24 hours; `o.Payment_Currency = i.Receiving_Currency`; `o.Amount_Paid` is between 0.9 x and 1.0 x `i.Amount_Received`; neither is a `Reinvestment` payment; `i.Amount_Received >= 10000` (in its own currency); and `o` is a different row from `i`. One inbound payment can pair with several outbound payments and the reverse.
+
+| Column | Meaning |
+|---|---|
+| `Account_Bank`, `Account_Number` | The account that received and then sent the money. |
+| `In_Txn_ID`, `Out_Txn_ID` | The two payments (keys into `core.Transactions`). |
+| `In_Time`, `Out_Time`, `Gap_Minutes` | When each happened and the minutes between them (timestamps have minute precision). |
+| `Currency` | The currency of both payments. |
+| `In_Amount`, `Out_Amount` | `Amount_Received` of the inbound and `Amount_Paid` of the outbound. |
+
+**Confirmed checks and results**
+- 56,234 candidate pairs, containing 81,395 distinct payments (the in and out legs counted once each).
+- Scoring (the only place `Is_Laundering` and the pattern tables are used): 1,292 of the 81,395 flagged payments are laundering, so precision is 1.59% against a base rate of 0.10%, and recall of all 5,177 laundering rows is 25.0%.
+- Recall by group: pattern rows 1,282 of 3,209 (39.95%), non-pattern rows 10 of 1,968 (0.51%).
+- Recall by attempt: 252 of 370 attempts have at least one flagged row (68.1%).
+- The candidate count took about 5 s with both indexes in place.
+
+**Open:** the format and currency of the 1,968 - 10 = 1,958 non-pattern laundering rows the rule misses; how results change with a shorter window, a different ratio or a different minimum (no sensitivity test run yet); whether a ranking of the 56,234 pairs could narrow the alerts.
+
 ## Known limitations
 
 - **Date tail:** Kaggle states 1–10 Sep, but transactions run to 18 Sep, and about 59% of the 1,108 late rows are laundering. These are schemes still finishing. Rules must not use date as a signal. The rows are kept.
@@ -167,3 +192,4 @@ The table has no foreign keys, so rerun script 09 after rerunning script 06 or 0
 - **Amount outliers:** the largest row in the full file is 1,046,302,363,293.48 Yen (not laundering), roughly US$7 billion at about 140 yen to the dollar (September 2022). The largest pattern row (line 2495, attempt 216) is 2,597,164,367.66 Saudi Riyal via ACH, roughly US$700 million at the pegged rate. Totals or averages of amounts can be dominated by single rows, so prefer medians, per-currency slices or capped values, and say which you used.
 - **Odd currency and format pairs:** at least one Bitcoin amount is paid by ACH (`Txn_ID` 7459), an unlikely combination in real banking.
 - **Structuring finds nothing here:** the version 1 structuring rule (US Dollar Cash, 9,000 to 9,999, 3 or more a day) flags 10 account-days and no laundering. Only 2 of the 108 Cash laundering rows are in that band, and the thresholds were not tuned to fit the labels. A fixed band is also not meaningful across 15 currencies.
+- **Rapid in/out is noisy and misses non-pattern laundering:** version 1 flags 81,395 payments (about 1.6% of all transactions) with precision 1.59%, and finds 10 of the 1,968 non-pattern laundering rows. Its 10,000 minimum is in each payment's own currency, so it means very different sizes across the 15 currencies.
